@@ -13,6 +13,7 @@ could change over time. These images layer test data and certificates onto the u
 | **candlepin-proxy** | Red Hat Hummingbird nginx | TLS-terminating reverse proxy in front of candlepin-app (public HTTPS on 8443) |
 | **candlepin-repo**  | Red Hat Hummingbird Apache | Apache server providing testing yum repository |
 | **candlepin-db**    | Red Hat Hummingbird PostgreSQL | PostgreSQL with pre-baked schema and test data |
+| **profile-consumer** | UBI Python / python:3.11-slim | Python service for `PUT /consumers/{uuid}/profiles` (combined profile) |
 
 > **Why a proxy?** candlepin-app offers both an ML-DSA (post-quantum) and an RSA
 > TLS server certificate. Go 1.27+ clients advertise ML-DSA in the TLS 1.3
@@ -79,15 +80,15 @@ Environment variables:
 
 ## Building the Images Locally
 
-All four images can be built with a single command:
+All five images can be built with a single command:
 
 ```console
 $ ./build.sh
 ```
 
 This pulls the upstream Candlepin image, boots a throwaway PostgreSQL + app
-pair, imports the test data, bakes the yum repositories, commits the four
-images (`candlepin-app`, `candlepin-proxy`, `candlepin-repo`, `candlepin-db`),
+pair, imports the test data, bakes the yum repositories, commits the five
+images (`candlepin-app`, `candlepin-proxy`, `candlepin-repo`, `candlepin-db`, `profile-consumer`),
 runs a smoke test against them, and finally starts the `candlepin` pod from the
 freshly built images. Pass `--no-pod` to skip starting the pod.
 
@@ -161,9 +162,26 @@ empty database. These images layer pre-provisioned test data on top:
 | 8443 | HTTPS | Candlepin API (via candlepin-proxy) |
 | 8444 | HTTPS | Candlepin API direct on candlepin-app (internal, not published) |
 | 8080 | HTTP | candlepin-app for the proxy (internal, not published) |
+| 8081 | HTTP | profile-consumer for combined profile (internal, not published) |
 | 9080 | HTTP | Test yum repos |
 | 9443 | HTTPS | Test yum repos |
 | 5432 | TCP | PostgreSQL |
+
+## Combined Profile Reporting
+
+The `profile-consumer` container provides `PUT /candlepin/consumers/{uuid}/profiles`
+which Candlepin itself does not implement. `subscription-manager` checks for the
+`combined_reporting` capability via `GET /candlepin/status` before using it.
+
+- The proxy (`candlepin-proxy`) routes matching `PUT` requests to `profile-consumer`
+  on `127.0.0.1:8081`; all other requests go to `candlepin-app` on `8080`.
+- `candlepin-app` is configured with `candlepin.combined.reporting.enabled=true`
+  (via `CANDLEPIN_COMBINED_REPORTING_ENABLED` env and `candlepin.conf`) so that
+  `GET /status` advertises `combined_reporting`.
+- `profile-consumer` validates that `{uuid}` is a known consumer UUID via
+  Candlepin REST API (`GET /consumers/{uuid}` with `admin`/`admin`) and that
+  the body is valid JSON, returning `204` on success, `400` for invalid
+  UUID/JSON, and `404` for unknown consumer.
 
 ## Test Accounts
 

@@ -32,6 +32,10 @@ spec:
           value: jdbc:postgresql://localhost/candlepin
         - name: ORG_QUARTZ_DATASOURCE_MYDS_URL
           value: jdbc:postgresql://localhost/candlepin
+        # Enable combined profile reporting capability (subscription-manager
+        # checks GET /status for "combined_reporting" before PUT /profiles).
+        - name: CANDLEPIN_COMBINED_REPORTING_ENABLED
+          value: "true"
       # candlepin-app serves plain HTTP on 8080 (consumed by candlepin-proxy) and
       # keeps its own TLS connector on the internal port 8444 for direct access.
       # The public HTTPS endpoint (8443) is owned by candlepin-proxy below.
@@ -55,4 +59,23 @@ spec:
           protocol: TCP
         - containerPort: 9443
           hostPort: 9443
+          protocol: TCP
+
+    # profile-consumer — Python service that handles PUT /consumers/{uuid}/profiles
+    # (combined profile upload). Candlepin itself does not provide this endpoint;
+    # subscription-manager and other clients use it when the server advertises the
+    # "combined_reporting" capability. The proxy routes matching requests here.
+    - name: profile-consumer
+      image: ghcr.io/candlepin/profile-consumer:latest
+      env:
+        - name: CANDLEPIN_URL
+          value: http://localhost:8080/candlepin
+        - name: CANDLEPIN_USER
+          value: admin
+        - name: CANDLEPIN_PASSWORD
+          value: admin
+        - name: PORT
+          value: "8081"
+      ports:
+        - containerPort: 8081
           protocol: TCP
