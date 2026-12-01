@@ -28,6 +28,7 @@ APP_IMAGE_NAME="candlepin-app"
 REPO_IMAGE_NAME="candlepin-repo"
 DB_IMAGE_NAME="candlepin-db"
 PROXY_IMAGE_NAME="candlepin-proxy"
+PROFILE_CONSUMER_IMAGE_NAME="profile-consumer"
 
 # Build-scoped names (prefixed so we never clobber the user's own containers).
 NET="cpbuild-net"
@@ -44,6 +45,7 @@ TEST_DB_C="cpbuild-test-db"
 TEST_APP_C="cpbuild-test-app"
 TEST_REPO_C="cpbuild-test-repo"
 TEST_PROXY_C="cpbuild-test-proxy"
+TEST_PROFILE_CONSUMER_C="cpbuild-test-profile-consumer"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 POD_FILE="$SCRIPT_DIR/candlepin-pod.yaml"
@@ -59,11 +61,13 @@ die()  { echo -e "\033[1;31mERROR:\033[0m $*" >&2; exit 1; }
 
 usage() {
   cat <<EOF
-Build (and optionally test/push) the three Candlepin test containers locally:
+Build (and optionally test/push) the five Candlepin test containers locally:
 
-  candlepin-db    PostgreSQL with pre-baked schema + test data
-  candlepin-app   Candlepin API with pre-baked test data (on top of the upstream image)
-  candlepin-repo  Apache serving the generated test yum repositories
+  candlepin-db       PostgreSQL with pre-baked schema + test data
+  candlepin-app      Candlepin API with pre-baked test data (on top of the upstream image)
+  candlepin-repo     Apache serving the generated test yum repositories
+  candlepin-proxy    nginx TLS terminator in front of candlepin-app
+  profile-consumer   Python service for PUT /consumers/{uuid}/profiles (combined profile)
 
 Usage: $(basename "$0") [options]
 
@@ -414,6 +418,15 @@ if 'port="8443"' in result:
 print("server.xml: TLS connector moved to 8444 and reverse-proxy valves added")
 PY
 
+  log "Provision: enable combined_reporting capability (candlepin.conf)"
+  # The combined profile endpoint is served by profile-consumer, but Candlepin
+  # must advertise the "combined_reporting" capability via GET /status so that
+  # subscription-manager knows to use it. This is controlled by
+  # candlepin.combined.reporting.enabled (default false in upstream image).
+  podman exec --user root "$APP_C" bash -c 'grep -q "^candlepin.combined.reporting.enabled" /etc/candlepin/candlepin.conf && sed -i "s/^candlepin.combined.reporting.enabled.*/candlepin.combined.reporting.enabled=true/" /etc/candlepin/candlepin.conf || echo "candlepin.combined.reporting.enabled=true" >> /etc/candlepin/candlepin.conf; cat /etc/candlepin/candlepin.conf | grep combined_reporting || echo "combined_reporting config not found"'
+  # Also bake the env var into the image so the pod YAML does not need to set it
+  podman exec --user root "$APP_C" bash -c 'grep -q "combined.reporting.enabled" /etc/candlepin/candlepin.conf && echo "candlepin.conf updated for combined_reporting"'
+
   log "Building candlepin-proxy image (nginx TLS terminator)"
   # Stage the certs the proxy needs (RSA server cert/key for TLS termination and
   # the CA bundle for client-cert verification) from the provisioned app
@@ -426,6 +439,10 @@ PY
   podman build -f "$proxy_ctx/Containerfile" -t "${PROXY_IMAGE_NAME}:${TAG}" "$proxy_ctx"
   rm -rf "$proxy_ctx/certs"
 
+  log "Building profile-consumer image (Python combined-profile service)"
+  local pc_ctx="$SCRIPT_DIR/profile-consumer"
+  podman build -f "$pc_ctx/Containerfile" -t "${PROFILE_CONSUMER_IMAGE_NAME}:${TAG}" "$pc_ctx"
+
   log "Stopping containers gracefully"
   podman exec --user root "$APP_C" /opt/tomcat/bin/shutdown.sh 2>/dev/null || true
   sleep 5
@@ -436,6 +453,7 @@ PY
   podman commit \
     --change='USER tomcat' \
     --change='WORKDIR /opt/tomcat/bin' \
+    --change='ENV CANDLEPIN_COMBINED_REPORTING_ENABLED=true' \
     --change='ENTRYPOINT ["sh", "-c", "rm -rf /opt/tomcat/webapps/candlepin && /opt/tomcat/bin/catalina.sh run"]' \
     --change='EXPOSE 8080 8444' \
     "$APP_C" "${APP_IMAGE_NAME}:${TAG}"
@@ -457,6 +475,7 @@ PY
     podman tag "${REPO_IMAGE_NAME}:${TAG}"  "${REPO_IMAGE_NAME}:latest"
     podman tag "${DB_IMAGE_NAME}:${TAG}"    "${DB_IMAGE_NAME}:latest"
     podman tag "${PROXY_IMAGE_NAME}:${TAG}" "${PROXY_IMAGE_NAME}:latest"
+    podman tag "${PROFILE_CONSUMER_IMAGE_NAME}:${TAG}" "${PROFILE_CONSUMER_IMAGE_NAME}:latest"
   fi
 }
 
@@ -464,7 +483,7 @@ PY
 # Smoke test
 # ---------------------------------------------------------------------------
 teardown_test() {
-  podman rm -f "$TEST_APP_C" "$TEST_REPO_C" "$TEST_DB_C" "$TEST_PROXY_C" >/dev/null 2>&1 || true
+  podman rm -f "$TEST_APP_C" "$TEST_REPO_C" "$TEST_DB_C" "$TEST_PROXY_C" "$TEST_PROFILE_CONSUMER_C" >/dev/null 2>&1 || true
   podman network rm -f "$TEST_NET" >/dev/null 2>&1 || true
 }
 
@@ -485,6 +504,11 @@ smoke_test() {
     "${REPO_IMAGE_NAME}:${TAG}" >/dev/null
   podman run -d --network "$TEST_NET" --name "$TEST_APP_C" \
     "${APP_IMAGE_NAME}:${TAG}" >/dev/null
+  # Run the profile-consumer in the same network namespace so it can reach
+  # Candlepin via REST API and is reachable by the proxy on localhost:8081.
+  podman run -d --network "container:${TEST_APP_C}" --name "$TEST_PROFILE_CONSUMER_C" \
+    -e CANDLEPIN_URL=http://localhost:8080/candlepin -e CANDLEPIN_USER=admin -e CANDLEPIN_PASSWORD=admin \
+    "${PROFILE_CONSUMER_IMAGE_NAME}:${TAG}" >/dev/null
   # Run the proxy in the app container's network namespace so it reaches
   # candlepin on localhost:8080, mirroring the shared-namespace pod layout.
   podman run -d --network "container:${TEST_APP_C}" --name "$TEST_PROXY_C" \
@@ -507,6 +531,10 @@ smoke_test() {
   # The proxy listens on 8443 in the same namespace; the status/owners checks above
   # and below go through it (smoke_curl runs inside the app container).
   smoke_curl -sk https://localhost:8443/candlepin/status | python3 -m json.tool
+  # Verify combined_reporting capability is advertised (required for subscription-manager)
+  if ! smoke_curl -sk https://localhost:8443/candlepin/status | python3 -c "import json,sys; d=json.load(sys.stdin); assert 'combined_reporting' in d.get('managerCapabilities',[]), 'missing combined_reporting'" 2>/dev/null; then
+    die "managerCapabilities missing combined_reporting (proxy or candlepin config not applied)"
+  fi
   smoke_curl -sfk -u admin:admin https://localhost:8443/candlepin/owners >/dev/null \
     || die "owners endpoint check failed"
 
@@ -549,6 +577,35 @@ PY
     "https://localhost:8443/candlepin/consumers/${consumer_uuid}/certificates/serials")"
   [ "$cert_code" = "200" ] \
     || die "consumer-cert (SSLAuth) smoke check failed: got $cert_code from certificates/serials (expected 200)"
+
+  # Combined profile upload via profile-consumer (PUT /consumers/{uuid}/profiles)
+  # This is the new endpoint that subscription-manager uses when combined_reporting
+  # is advertised. It must validate UUID and JSON and return 204.
+  local combined_body='[{"content_type":"rpm","profile":[{"name":"libgcc","version":"14.4.1","release":"5.el10_3","arch":"x86_64","epoch":0,"vendor":"Red Hat, Inc."}]}]'
+  local profile_code
+  profile_code="$(smoke_curl -sk -o /dev/null -w '%{http_code}' -X PUT \
+    -H 'Content-Type: application/json' \
+    -d "$combined_body" \
+    "https://localhost:8443/candlepin/consumers/${consumer_uuid}/profiles")"
+  [ "$profile_code" = "204" ] \
+    || die "combined profile upload failed: got $profile_code (expected 204)"
+  # Negative test: invalid JSON must be rejected with 400
+  local bad_json_code
+  bad_json_code="$(smoke_curl -sk -o /dev/null -w '%{http_code}' -X PUT \
+    -H 'Content-Type: application/json' \
+    -d 'not-json' \
+    "https://localhost:8443/candlepin/consumers/${consumer_uuid}/profiles")"
+  [ "$bad_json_code" = "400" ] \
+    || die "combined profile invalid JSON check failed: got $bad_json_code (expected 400)"
+  # Negative test: invalid UUID must be rejected
+  local bad_uuid_code
+  bad_uuid_code="$(smoke_curl -sk -o /dev/null -w '%{http_code}' -X PUT \
+    -H 'Content-Type: application/json' \
+    -d "$combined_body" \
+    "https://localhost:8443/candlepin/consumers/not-a-uuid/profiles")"
+  [ "$bad_uuid_code" = "400" ] || [ "$bad_uuid_code" = "404" ] \
+    || die "combined profile invalid UUID check failed: got $bad_uuid_code (expected 400 or 404)"
+
   smoke_curl --head -sf "http://${TEST_REPO_C}:9080/RPM-GPG-KEY-candlepin" >/dev/null \
     || die "GPG key check failed"
   smoke_curl --head -sf "http://${TEST_REPO_C}:9080/path/to/fake-content/38072-3902/repodata/repomd.xml" >/dev/null \
@@ -579,7 +636,7 @@ PY
 push_images() {
   log "Pushing images to $REGISTRY"
   local img
-  for img in "$APP_IMAGE_NAME" "$REPO_IMAGE_NAME" "$DB_IMAGE_NAME" "$PROXY_IMAGE_NAME"; do
+  for img in "$APP_IMAGE_NAME" "$REPO_IMAGE_NAME" "$DB_IMAGE_NAME" "$PROXY_IMAGE_NAME" "$PROFILE_CONSUMER_IMAGE_NAME"; do
     podman push "${img}:${TAG}" "${REGISTRY}/${img}:${TAG}"
     if [ "$UPDATE_LATEST" -eq 1 ] && [ "$TAG" != "latest" ]; then
       podman push "${img}:latest" "${REGISTRY}/${img}:latest"
@@ -604,6 +661,7 @@ create_pod() {
     -e "s,ghcr.io/candlepin/${APP_IMAGE_NAME}:latest,${APP_IMAGE_NAME}:${TAG}," \
     -e "s,ghcr.io/candlepin/${REPO_IMAGE_NAME}:latest,${REPO_IMAGE_NAME}:${TAG}," \
     -e "s,ghcr.io/candlepin/${PROXY_IMAGE_NAME}:latest,${PROXY_IMAGE_NAME}:${TAG}," \
+    -e "s,ghcr.io/candlepin/${PROFILE_CONSUMER_IMAGE_NAME}:latest,${PROFILE_CONSUMER_IMAGE_NAME}:${TAG}," \
     "$POD_FILE" > "$pod_yaml"
 
   # Tear down any previous instance of the pod before (re)creating it.
@@ -629,6 +687,7 @@ echo "  ${APP_IMAGE_NAME}:${TAG}"
 echo "  ${REPO_IMAGE_NAME}:${TAG}"
 echo "  ${DB_IMAGE_NAME}:${TAG}"
 echo "  ${PROXY_IMAGE_NAME}:${TAG}"
+echo "  ${PROFILE_CONSUMER_IMAGE_NAME}:${TAG}"
 if [ "$UPDATE_LATEST" -eq 1 ] && [ "$TAG" != "latest" ]; then
   echo "  (also tagged :latest)"
 fi

@@ -82,5 +82,6 @@ jobs:
           echo "- ghcr.io/${{ github.repository_owner }}/candlepin-proxy" >> $GITHUB_STEP_SUMMARY
           echo "- ghcr.io/${{ github.repository_owner }}/candlepin-repo" >> $GITHUB_STEP_SUMMARY
           echo "- ghcr.io/${{ github.repository_owner }}/candlepin-db" >> $GITHUB_STEP_SUMMARY
+          echo "- ghcr.io/${{ github.repository_owner }}/profile-consumer" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Pushed: ${{ inputs.push-image && 'yes' || 'no' }}" >> $GITHUB_STEP_SUMMARY

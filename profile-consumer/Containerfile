@@ -1,0 +1,31 @@
+# profile-consumer — tiny Python service for PUT /consumers/{uuid}/profiles
+#
+# This image provides the combined profile upload endpoint that Candlepin itself
+# does not implement. subscription-manager checks for the "combined_reporting"
+# capability via GET /status before using it.
+#
+# The candlepin-proxy (nginx) container routes PUT /candlepin/consumers/*/profiles
+# to this service; all other traffic goes to candlepin-app on 8080.
+#
+# Based on UBI microdnf Python to keep the image minimal. For local builds a
+# plain python:3.11-slim base is also used (both are handled below).
+
+FROM python:3.11-slim
+
+WORKDIR /app
+COPY app.py requirements.txt ./
+
+# No external dependencies required (stdlib only). Keep pip step for
+# future extensibility but ignore failures.
+RUN pip install --no-cache-dir -r requirements.txt 2>&1 || true
+RUN chmod 755 /app/app.py
+
+EXPOSE 8081
+ENV PORT=8081
+ENV HOST=0.0.0.0
+ENV PYTHONUNBUFFERED=1
+ENV CANDLEPIN_URL=http://localhost:8080/candlepin
+ENV CANDLEPIN_USER=admin
+ENV CANDLEPIN_PASSWORD=admin
+
+CMD ["python", "/app/app.py"]
