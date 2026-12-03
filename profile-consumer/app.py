@@ -69,15 +69,29 @@ def is_valid_uuid(value: str) -> bool:
     except (ValueError, AttributeError):
         return False
 
-def consumer_exists(consumer_uuid: str) -> bool:
+def consumer_exists(consumer_uuid: str) -> tuple[bool, int | None, bytes | None]:
     """
     Check if consumer_uuid exists via Candlepin REST API.
     GET {CANDLEPIN_URL}/consumers/{uuid} with Basic Auth (admin/admin).
 
-    Returns True if 200, False if 404 or invalid. On network/auth errors,
-    logs and returns False (strict) – we do not degrade to UUID-only check
-    because the API is the source of truth and should be available in the pod.
+    Returns a tuple (exists, error_code, error_body):
+      - (True, None, None) on 200 – consumer exists
+      - (False, 404, body) on 404 – not found
+      - (False, code, body) for other HTTP errors (401, 5xx, …) – pass-through
+      - (False, 502, body) for network/timeout errors – Bad Gateway
+
+    error_body is raw bytes (JSON) ready to send to the client. For HTTPError
+    we try to preserve Candlepin's original body; for network errors we
+    synthesize a JSON error. This avoids masking upstream errors as 404.
     """
+    # Validate UUID format locally first, but return via the same tuple so
+    # the caller can unify error handling. This satisfies the requirement to
+    # verify UUID while still allowing proper error propagation.
+    if not is_valid_uuid(consumer_uuid):
+        log.info("Invalid UUID format: %s", consumer_uuid)
+        body = json.dumps({"error": "Invalid consumer UUID"}).encode()
+        return False, 400, body
+
     url = f"{CANDLEPIN_URL.rstrip('/')}/consumers/{consumer_uuid}"
     # Basic Auth header
     auth_str = f"{CANDLEPIN_USER}:{CANDLEPIN_PASSWORD}"
@@ -97,20 +111,28 @@ def consumer_exists(consumer_uuid: str) -> bool:
         with urllib.request.urlopen(req, context=ctx, timeout=5) as resp:
             # 200 means consumer exists
             log.info("Candlepin API lookup for %s: 200 found", consumer_uuid)
-            return True
+            return True, None, None
     except urllib.error.HTTPError as e:
+        # Preserve Candlepin's original body if available, otherwise synthesize
+        try:
+            orig_body = e.read()
+            if orig_body:
+                body = orig_body
+            else:
+                body = json.dumps({"error": f"Candlepin error: {e.code} {e.reason}"}).encode()
+        except Exception:
+            body = json.dumps({"error": f"Candlepin error: {e.code} {e.reason}"}).encode()
         if e.code == 404:
             log.info("Candlepin API lookup for %s: 404 not found", consumer_uuid)
-            return False
         elif e.code == 401:
             log.warning("Candlepin API auth failed for %s: 401 (check CANDLEPIN_USER/PASSWORD)", consumer_uuid)
-            return False
         else:
             log.warning("Candlepin API lookup for %s failed: HTTP %s %s", consumer_uuid, e.code, e.reason)
-            return False
+        return False, e.code, body
     except Exception as e:
         log.warning("Candlepin API lookup failed for %s: %s", consumer_uuid, e)
-        return False
+        body = json.dumps({"error": f"Unable to contact Candlepin: {e}"}).encode()
+        return False, 502, body
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -131,28 +153,11 @@ class Handler(BaseHTTPRequestHandler):
 
         consumer_uuid = m.group(1)
 
-        # 1) Verify UUID syntax
-        if not is_valid_uuid(consumer_uuid):
-            log.info("Invalid UUID format: %s", consumer_uuid)
-            self.send_response(400)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": "Invalid consumer UUID"}).encode())
-            return
-
-        # 2) Verify consumer exists via Candlepin REST API
-        if not consumer_exists(consumer_uuid):
-            log.info("Consumer not found: %s", consumer_uuid)
-            self.send_response(404)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": "Consumer not found"}).encode())
-            return
-
-        # 3) Verify body is valid JSON
+        # 1) Verify body is valid JSON BEFORE contacting Candlepin.
+        # This ensures an invalid JSON body is always reported as 400, even
+        # when Candlepin is down (which would otherwise be masked as 404).
         length = int(self.headers.get("Content-Length", 0) or 0)
         raw = self.rfile.read(length) if length > 0 else b""
-        # Empty body is considered invalid for this endpoint (subscription-manager always sends JSON)
         if not raw:
             log.info("Empty body for %s", consumer_uuid)
             self.send_response(400)
@@ -169,6 +174,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps({"error": "Invalid JSON"}).encode())
+            return
+
+        # 2) Verify consumer exists via Candlepin REST API (includes UUID
+        # format check). consumer_exists() now returns (exists, code, body)
+        # so we can pass-through the original upstream status (401, 5xx, 502
+        # for network errors) instead of masking everything as 404.
+        exists, err_code, err_body = consumer_exists(consumer_uuid)
+        if not exists:
+            log.info("Consumer check failed for %s: %s", consumer_uuid, err_code)
+            self.send_response(err_code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            if err_body:
+                self.wfile.write(err_body)
+            else:
+                self.wfile.write(json.dumps({"error": "Consumer not found"}).encode())
             return
 
         # Success — in a real service we would store the profile; here we just ACK
