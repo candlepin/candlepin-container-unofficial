@@ -603,8 +603,20 @@ PY
     -H 'Content-Type: application/json' \
     -d "$combined_body" \
     "https://localhost:8443/candlepin/consumers/not-a-uuid/profiles")"
-  [ "$bad_uuid_code" = "400" ] || [ "$bad_uuid_code" = "404" ] \
+  [ "$bad_uuid_code" = "400" ] \
     || die "combined profile invalid UUID check failed: got $bad_uuid_code (expected 400 or 404)"
+  # Negative test: only PUT is allowed on /consumers/{uuid}/profiles — other methods must return 405
+  local post_code get_code
+  post_code="$(smoke_curl -sk -o /dev/null -w '%{http_code}' -X POST \
+    -H 'Content-Type: application/json' \
+    -d "$combined_body" \
+    "https://localhost:8443/candlepin/consumers/${consumer_uuid}/profiles")"
+  [ "$post_code" = "405" ] \
+    || die "combined profile POST check failed: got $post_code (expected 405)"
+  get_code="$(smoke_curl -sk -o /dev/null -w '%{http_code}' \
+    "https://localhost:8443/candlepin/consumers/${consumer_uuid}/profiles")"
+  [ "$get_code" = "405" ] \
+    || die "combined profile GET check failed: got $get_code (expected 405)"
 
   smoke_curl --head -sf "http://${TEST_REPO_C}:9080/RPM-GPG-KEY-candlepin" >/dev/null \
     || die "GPG key check failed"
