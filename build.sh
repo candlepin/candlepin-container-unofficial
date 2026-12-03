@@ -604,7 +604,7 @@ PY
     -d "$combined_body" \
     "https://localhost:8443/candlepin/consumers/not-a-uuid/profiles")"
   [ "$bad_uuid_code" = "400" ] \
-    || die "combined profile invalid UUID check failed: got $bad_uuid_code (expected 400 or 404)"
+    || die "combined profile invalid UUID check failed: got $bad_uuid_code (expected 400)"
   # Negative test: only PUT is allowed on /consumers/{uuid}/profiles — other methods must return 405
   local post_code get_code
   post_code="$(smoke_curl -sk -o /dev/null -w '%{http_code}' -X POST \
