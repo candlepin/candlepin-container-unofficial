@@ -1221,6 +1221,14 @@
             ]
         },
         {
+            "name": "Cool Fedora OS Bits with Releases",
+            "id": "cool-fedora-release-bits",
+            "type": "MKT",
+            "provided_products": [
+                "38095"
+            ]
+        },
+        {
             "name": "Awesome OS Server Bundled",
             "id": "awesomeos-server",
             "type": "MKT",
