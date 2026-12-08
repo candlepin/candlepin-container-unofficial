@@ -14,9 +14,12 @@ on:
         default: 'quay.io/hummingbird/httpd:latest'
         type: string
       candlepin-ref:
-        description: 'Candlepin git ref (for test data scripts only)'
-        required: true
-        default: 'main'
+        description: >-
+          Candlepin git ref to fetch test data scripts from. Leave empty to use
+          this repository's own bin/deployment (required for release/tag-gated
+          content and listing files).
+        required: false
+        default: ''
         type: string
       tag:
         description: "Image tag (default: derived from the upstream image version)"
@@ -65,7 +68,7 @@ jobs:
           ./build.sh \
             --upstream-image "${{ inputs.upstream-image || 'quay.io/candlepin/candlepin:dev-latest' }}" \
             --httpd-image "${{ inputs.httpd-image || 'quay.io/hummingbird/httpd:latest' }}" \
-            --candlepin-ref "${{ inputs.candlepin-ref || 'main' }}" \
+            ${{ inputs.candlepin-ref && format('--candlepin-ref {0}', inputs.candlepin-ref) || '' }} \
             --registry "ghcr.io/${{ github.repository_owner }}" \
             --no-pod \
             ${{ inputs.tag && format('--tag {0}', inputs.tag) || '' }} \
