@@ -94,6 +94,18 @@
                     "type": "directory"
                 }
             ]
+        },
+        {
+            "name": "pink-shark",
+            "version": "1"
+        },
+        {
+            "name": "slimy-dog",
+            "version": "1"
+        },
+        {
+            "name": "yellow-fox",
+            "version": "1"
         }
     ],
     "content": [
@@ -430,7 +442,7 @@
             "gpg_url": "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-candlepin",
             "required_tags": "rhel-10",
             "releases": ["10", "10.0", "10.1", "10.2"],
-            "packages": ["lazy-fox", "white-lion", "fluffy-snake"]
+            "packages": ["pink-shark", "slimy-dog", "yellow-fox"]
         },
         {
             "name": "awesome-release-content",
@@ -442,7 +454,7 @@
             "gpg_url": "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-candlepin",
             "required_tags": "rhel-10",
             "releases": ["10", "10.1", "10.2", "10.4"],
-            "packages": ["awesome-sheep", "awesome-cow", "awesome-rabbit"]
+            "packages": ["pink-shark", "slimy-dog", "yellow-fox"]
         },
         {
             "name": "another-release-content",
@@ -454,7 +466,7 @@
             "gpg_url": "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-candlepin",
             "required_tags": "rhel-10",
             "releases": ["10", "10.1", "10.2", "10.4"],
-            "packages": ["awesome-sheep", "awesome-goat", "awesome-pig"]
+            "packages": ["pink-shark", "slimy-dog", "yellow-fox"]
         },
         {
             "name": "fedora-release-content",
@@ -466,7 +478,7 @@
             "gpg_url": "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-candlepin",
             "required_tags": "fedora-45",
             "releases": ["45"],
-            "packages": ["lazy-fox", "white-lion", "fluffy-snake"]
+            "packages": ["pink-shark", "slimy-dog", "yellow-fox"]
         },
         {
             "name": "awesome-fedora-release-content",
@@ -478,7 +490,7 @@
             "gpg_url": "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-candlepin",
             "required_tags": "fedora-45",
             "releases": ["45"],
-            "packages": ["awesome-sheep", "awesome-cow", "awesome-rabbit"]
+            "packages": ["pink-shark", "slimy-dog", "yellow-fox"]
         },
         {
             "name": "cool-fedora-release-content",
@@ -490,7 +502,7 @@
             "gpg_url": "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-candlepin",
             "required_tags": "fedora-46",
             "releases": ["46"],
-            "packages": ["awesome-sheep", "awesome-cow", "awesome-rabbit"]
+            "packages": ["pink-shark", "slimy-dog", "yellow-fox"]
         }
     ],
     "owners": [
